@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fábrica de Vídeos</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#0d0f16;color:#eceef5;font:16px/1.45 system-ui,sans-serif;padding:16px}
+main{max-width:920px;margin:auto;display:grid;gap:20px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+h1{max-width:920px;margin:8px auto 16px}
+label{display:block;margin:12px 0 4px;font-weight:600;font-size:14px}
+input,textarea,select,button{box-sizing:border-box;width:100%;font:inherit;color:inherit;background:#181b27;border:1px solid #30354a;border-radius:8px;padding:9px}
+button{margin-top:14px;background:#6d4aff;border:0;font-weight:700;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+a{color:#a996ff}
+canvas,video{width:100%;max-width:340px;aspect-ratio:9/16;background:#000;border-radius:12px;display:block;margin:auto}
+#status{min-height:3em;color:#ffd84d;white-space:pre-wrap}
+#conferir{white-space:pre-wrap;font-size:14px;color:#b9bdd0}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<h1>Fábrica de Vídeos</h1>
+<main>
+<section>
+  <details id="chaves" open>
+    <summary>Chaves gratuitas</summary>
+    <label for="gemini">Gemini (<a href="https://aistudio.google.com/apikey" target="_blank">criar</a>) — roteiro e voz</label>
+    <input id="gemini" type="password" autocomplete="off">
+    <label for="pexels">Pexels (<a href="https://www.pexels.com/api/" target="_blank">criar</a>) — opcional, vídeos de fundo</label>
+    <input id="pexels" type="password" autocomplete="off">
+  </details>
+  <label for="tema">Tema (vazio = surpresa)</label>
+  <input id="tema" placeholder="Ex.: fundo do oceano">
+  <label for="tamanho">Duração aproximada</label>
+  <select id="tamanho"><option value="200">Mais de 1 minuto</option><option value="90">Curto (~35 s)</option></select>
+  <button id="bRoteiro">1. Gerar roteiro</button>
+  <label for="texto">Narração (revise e edite)</label>
+  <textarea id="texto" rows="9"></textarea>
+  <div id="conferir"></div>
+  <label for="voz">Voz</label>
+  <select id="voz"><option>Charon</option><option>Kore</option><option>Puck</option><option>Aoede</option><option>Fenrir</option></select>
+  <label for="arquivos">Seus vídeos ou fotos de fundo (opcional)</label>
+  <input id="arquivos" type="file" accept="video/*,image/*" multiple>
+  <label for="buscas">Ou busca no Pexels (termos em inglês, com vírgula)</label>
+  <input id="buscas">
+  <button id="bVideo">2. Criar vídeo</button>
+</section>
+<section>
+  <p id="status" role="status">Deixe esta aba visível enquanto o vídeo é gravado.</p>
+  <canvas id="tela" width="1080" height="1920"></canvas>
+  <video id="previa" controls playsinline hidden></video>
+  <a id="baixar" hidden>Baixar vídeo</a>
+  <label for="legenda">Legenda para o TikTok</label>
+  <textarea id="legenda" rows="3"></textarea>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const status = t => $('status').textContent = t;
+const API = 'https://generativelanguage.googleapis.com/v1beta/models/';
+
+for (const id of ['gemini','pexels']) {
+  try { $(id).value = localStorage.getItem(id) || ''; } catch {}
+  $(id).onchange = () => { try { localStorage.setItem(id, $(id).value.trim()); } catch {} };
+}
+if ($('gemini').value) $('chaves').open = false;
+
+async function gemini(modelos, corpo) {
+  const chave = $('gemini').value.trim();
+  if (!chave) { $('chaves').open = true; throw new Error('Cole sua chave do Gemini.'); }
+  let erro = '';
+  for (const m of modelos) {
+    const r = await fetch(API + m + ':generateContent', {method:'POST',
+      headers:{'Content-Type':'application/json','x-goog-api-key':chave},
+      body: JSON.stringify(typeof corpo === 'function' ? corpo(m) : corpo)});
+    const d = await r.json().catch(() => ({}));
+    const parte = d.candidates?.[0]?.content?.parts?.[0];
+    if (r.ok && parte) return parte;
+    erro = `${m}: ${r.status} ${d.error?.message || 'resposta vazia'}`;
+  }
+  throw new Error(erro);
+}
+
+async function gerarRoteiro() {
+  status('Escrevendo o roteiro…');
+  const tema = $('tema').value.trim() || 'um fato surpreendente à sua escolha';
+  const pedido = `Roteiro para canal de curiosidades no TikTok, em português do Brasil. Tema: ${tema}.
+Cerca de ${$('tamanho').value} palavras. Gancho forte na primeira frase, frases curtas, só fatos bem estabelecidos,
+sem inventar números ou estudos, termine com uma pergunta. Sem emojis nem indicações de cena.
+Responda em JSON: "titulo", "narracao", "hashtags" (texto), "buscas" (lista de 5 termos em inglês para vídeos de fundo),
+"conferir" (lista de afirmações a checar antes de postar).`;
+  const p = await gemini(['gemini-3.5-flash-lite','gemini-3.1-flash-lite','gemini-3.8-flash'],
+    {contents:[{parts:[{text:pedido}]}], generationConfig:{responseMimeType:'application/json'}});
+  const d = JSON.parse(p.text);
+  $('texto').value = d.narracao;
+  $('legenda').value = d.titulo + '\n' + (d.hashtags || '');
+  $('buscas').value = (d.buscas || []).join(', ');
+  $('conferir').textContent = 'Confira antes de postar:\n' + (d.conferir || []).map(x => '• ' + x).join('\n');
+  status('Roteiro pronto. Revise e clique em Criar vídeo.');
+}
+
+async function narrar(texto, ac) {
+  const p = await gemini(['gemini-3.8-flash-tts','gemini-3.8-flash-lite-tts','gemini-3.1-flash-tts-preview'], m => {
+    const v = $('voz').value;
+    return {contents:[{role:'user', parts:[{text:texto}]}], generationConfig:{responseModalities:['AUDIO'],
+      speechConfig:{voiceConfig: m.startsWith('gemini-3.8') ? {voice:v} : {prebuiltVoiceConfig:{voiceName:v}}}}};
+  });
+  const bytes = Uint8Array.from(atob(p.inlineData.data), c => c.charCodeAt(0));
+  if (String.fromCharCode(...bytes.slice(0,4)) === 'RIFF') return ac.decodeAudioData(bytes.buffer);
+  const pcm = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
+  const buf = ac.createBuffer(1, pcm.length, 24000);
+  buf.getChannelData(0).set(Float32Array.from(pcm, x => x / 32768));
+  return buf;
+}
+
+// A API não informa o tempo de cada palavra: estimamos pelo tamanho e pela pontuação.
+function temporizar(texto, audio) {
+  const s = audio.getChannelData(0);
+  let a = 0, b = s.length - 1;
+  while (a < b && Math.abs(s[a]) < 0.01) a++;
+  while (b > a && Math.abs(s[b]) < 0.01) b--;
+  const ini = a / audio.sampleRate, dur = (b - a) / audio.sampleRate;
+  const palavras = texto.split(/\s+/).filter(Boolean);
+  const pesos = palavras.map(p => p.length + 2 + (/[.!?…]$/.test(p) ? 7 : /[,;:]$/.test(p) ? 3 : 0));
+  const total = pesos.reduce((x, y) => x + y, 0);
+  let t = ini;
+  return palavras.map((p, i) => { const w = {p: p.toUpperCase(), ini: t}; t += dur * pesos[i] / total; return w; });
+}
+
+function carregar(url, ehVideo) {
+  return new Promise((ok, falha) => {
+    const el = document.createElement(ehVideo ? 'video' : 'img');
+    if (ehVideo) { el.muted = true; el.loop = true; el.playsInline = true; el.preload = 'auto'; el.onloadeddata = () => ok(el); }
+    else el.onload = () => ok(el);
+    el.onerror = () => falha(new Error('Não consegui abrir um arquivo de fundo.'));
+    el.src = url;
+  });
+}
+
+async function fundos() {
+  const locais = [...$('arquivos').files];
+  if (locais.length) return Promise.all(locais.map(f => carregar(URL.createObjectURL(f), f.type.startsWith('video'))));
+  const chave = $('pexels').value.trim(), lista = [];
+  if (!chave) return lista;
+  for (const termo of $('buscas').value.split(',').map(x => x.trim()).filter(Boolean).slice(0,6)) {
+    try {
+      const r = await fetch('https://api.pexels.com/videos/search?orientation=portrait&per_page=8&query=' + encodeURIComponent(termo), {headers:{Authorization:chave}});
+      const videos = (await r.json()).videos;
+      const v = videos[Math.floor(Math.random() * videos.length)];
+      const mp4 = v.video_files.filter(f => f.file_type === 'video/mp4' && f.height)
+        .sort((x, y) => Math.abs(x.height - 1920) - Math.abs(y.height - 1920))[0];
+      const blob = await (await fetch(mp4.link)).blob();
+      lista.push(await carregar(URL.createObjectURL(blob), true));
+    } catch (e) { console.warn('Pexels', termo, e); }
+  }
+  return lista;
+}
+
+const ctx = $('tela').getContext('2d');
+function desenhar(t, palavras, midias) {
+  const m = midias[Math.floor(t / 5) % (midias.length || 1)];
+  if (m) {
+    const w = m.videoWidth || m.naturalWidth, h = m.videoHeight || m.naturalHeight;
+    const e = Math.max(1080 / w, 1920 / h);
+    ctx.drawImage(m, (1080 - w*e) / 2, (1920 - h*e) / 2, w*e, h*e);
+    ctx.fillStyle = '#0003';
+  } else {
+    const g = ctx.createLinearGradient(540 + 540*Math.sin(t/6), 0, 540 - 540*Math.sin(t/6), 1920);
+    g.addColorStop(0, '#1e1b4b'); g.addColorStop(1, '#701a75'); ctx.fillStyle = g;
+  }
+  ctx.fillRect(0, 0, 1080, 1920);
+  let i = palavras.findLastIndex(w => w.ini <= t);
+  if (i < 0) return;
+  const inicio = i - i % 3, grupo = palavras.slice(inicio, inicio + 3);
+  ctx.font = '900 92px Arial, sans-serif'; ctx.textAlign = 'center'; ctx.lineJoin = 'round';
+  ctx.lineWidth = 16; ctx.strokeStyle = '#000';
+  grupo.forEach((w, j) => {
+    const y = 960 + (j - (grupo.length - 1) / 2) * 115;
+    ctx.strokeText(w.p, 540, y, 960);
+    ctx.fillStyle = inicio + j === i ? '#ffe600' : '#fff';
+    ctx.fillText(w.p, 540, y, 960);
+  });
+}
+
+async function criarVideo() {
+  const texto = $('texto').value.trim();
+  if (!texto) throw new Error('O roteiro está vazio.');
+  const ac = new AudioContext();
+  let midias = [];
+  try {
+    await ac.resume();
+    status('Gerando a voz…');
+    const audio = await narrar(texto, ac);
+    status('Preparando o fundo…');
+    midias = await fundos();
+    const palavras = temporizar(texto, audio);
+    const saida = ac.createMediaStreamDestination();
+    const fonte = ac.createBufferSource(); fonte.buffer = audio; fonte.connect(saida);
+    desenhar(0, palavras, midias);
+    const stream = new MediaStream([...$('tela').captureStream(30).getTracks(), ...saida.stream.getTracks()]);
+    const tipo = ['video/mp4;codecs=avc1.42E028,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm']
+      .find(x => MediaRecorder.isTypeSupported(x));
+    const rec = new MediaRecorder(stream, {mimeType: tipo, videoBitsPerSecond: 8e6}), partes = [];
+    rec.ondataavailable = e => partes.push(e.data);
+    const fim = new Promise(ok => rec.onstop = ok);
+    $('previa').hidden = $('baixar').hidden = true; $('tela').hidden = false;
+    let interrompido = false;
+    const vigia = () => { if (document.hidden) interrompido = true; };
+    document.addEventListener('visibilitychange', vigia);
+    await Promise.all(midias.filter(m => m.play).map(m => m.play()));
+    rec.start(1000);
+    const t0 = ac.currentTime + 0.1; fonte.start(t0);
+    await new Promise(ok => (function quadro() {
+      const t = ac.currentTime - t0;
+      desenhar(Math.max(0, t), palavras, midias);
+      status(`Gravando ${Math.max(0, t).toFixed(0)} s de ${audio.duration.toFixed(0)} s…`);
+      if (t < audio.duration + 0.4 && !interrompido) requestAnimationFrame(quadro); else ok();
+      if (document.hidden) { interrompido = true; ok(); }
+    })());
+    rec.stop(); await fim;
+    document.removeEventListener('visibilitychange', vigia);
+    if (interrompido) throw new Error('A gravação parou porque a aba saiu da tela. Tente de novo.');
+    const blob = new Blob(partes, {type: tipo.split(';')[0]});
+    const url = URL.createObjectURL(blob);
+    $('previa').src = url; $('previa').hidden = false; $('tela').hidden = true;
+    $('baixar').href = url; $('baixar').download = `video-${Date.now()}.${tipo.includes('mp4') ? 'mp4' : 'webm'}`;
+    $('baixar').hidden = false;
+    status('Vídeo pronto.');
+  } finally {
+    midias.forEach(m => m.pause?.());
+    ac.close();
+  }
+}
+
+for (const [botao, acao] of [['bRoteiro', gerarRoteiro], ['bVideo', criarVideo]]) {
+  $(botao).onclick = async () => {
+    $('bRoteiro').disabled = $('bVideo').disabled = true;
+    try { await acao(); } catch (e) { status('Erro: ' + e.message); }
+    $('bRoteiro').disabled = $('bVideo').disabled = false;
+  };
+}
+</script>
+</body>
+</html>
